@@ -109,7 +109,7 @@ struct EditionStatus {
     uint64_t bytesPresent = 0;
     bool unlocked = false;                       // every required record is present
     size_t edited = 0;                           // present .sam files kept as the player's edit (EditedFiles)
-    size_t repaired = 0;                         // present settings repaired from the original defaults
+    size_t repaired = 0;                         // present settings repaired from the player's own kept copy
     size_t introFilms = 0, introFilmsPresent = 0; // logical films, either accepted format counts
     std::vector<FileGap> gaps;                   // missing required files, including non-essential intro films
     // "absent" (nothing present), "partial" or "unlocked": the launcher.ini word.
@@ -269,6 +269,8 @@ struct OpenCheck {
     // edited .sam files kept (the section above), as "us/data/levels/Standard.sam", in manifest order
     std::vector<std::string> edited;
     std::vector<std::string> repaired;
+    // damaged .sam files with no kept clean copy to repair them from: left as they are
+    std::vector<std::string> unrepaired;
     // The log's line for them, e.g. "kept 1 edited .sam file, which the game reads: us/data/levels/Standard.sam
     // (Customized settings on the edition's tile restores an original)." Empty when there is none.
     std::string Kept() const;
@@ -387,6 +389,7 @@ private:
     void MarkPresent(Edition edition, uint32_t record, bool present);  // also clears the record's edited bit
     void MarkEdited(Edition edition, uint32_t record);
     void ImportPlayerSettings(Run& run);
+    // False only when the file cannot be read or written. A damaged file with no clean copy stays as it is: true, err set.
     bool ValidatePlayerSam(Edition edition, uint32_t record, std::string& err);
     void SetSamRepaired(Edition edition, uint32_t record, const std::string& text, bool repaired);
     void KeepOriginal(Edition edition, uint32_t record, const std::vector<uint8_t>* verified);
@@ -412,7 +415,7 @@ private:
     mutable std::mutex mutex_;              // guards present_, edited_, ini_
     std::vector<uint8_t> present_;          // per record: Edition bits whose destination holds a file
     std::vector<uint8_t> edited_;           // per record: Edition bits whose present file is the player's edit (.sam)
-    std::vector<uint8_t> repaired_;         // per record: settings repaired from original defaults (persisted by hash)
+    std::vector<uint8_t> repaired_;         // per record: settings repaired from the player's own kept copy (persisted by hash)
     LauncherIni ini_;
     std::multimap<std::string, uint32_t> byPath_;  // lower-case destination -> record
     std::map<uint64_t, std::vector<uint32_t>> bySize_;  // size of an accepted content -> records (editions allowed)

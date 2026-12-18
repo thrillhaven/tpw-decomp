@@ -53,10 +53,10 @@ EditionStatus DescribeEdition(Edition edition, const std::vector<uint8_t>& prese
             s.filesPresent += file;
             s.bytesPresent += RecordHash(r, 0).size;
             if (i < edited.size() && (edited[i] & edition)) ++s.edited;
-            // a damaged .sam repaired from the built-in originals (sam_defaults.h): playable, so a gap that does not block
+            // a damaged .sam repaired from the player's own kept copy (sam_defaults.h): playable, so a gap that does not block
             if (i < repaired.size() && (repaired[i] & edition)) {
                 ++s.repaired;
-                s.gaps.push_back({r.dest, "Damaged settings, repaired from the original game's: your lines the game can read are kept.", false});
+                s.gaps.push_back({r.dest, "Damaged settings, repaired from your own copy of the original: your lines the game can read are kept.", false});
             }
         }
         if (required && !satisfied && r.source < 3) {

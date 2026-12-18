@@ -872,7 +872,10 @@ void Importer::CheckChanged(std::vector<Stamp>& found) {
                 h = hashed.emplace(path, result).first;
             }
             if (h->second.first && Accepts(r, st.size, h->second.second)) {
-                if (PlayerEditable(r)) SetSamRepaired(st.edition, st.record, {}, false);
+                if (PlayerEditable(r)) {
+                    KeepOriginal(st.edition, st.record, nullptr);   // the clean file is the repair source for a later damage
+                    SetSamRepaired(st.edition, st.record, {}, false);
+                }
                 kept.push_back(st);
                 continue;
             }
@@ -880,7 +883,8 @@ void Importer::CheckChanged(std::vector<Stamp>& found) {
                 // the player's edit: kept and read by the game, but not recorded, so every start says so again
                 MarkEdited(st.edition, st.record);
                 std::string repairError;
-                ValidatePlayerSam(st.edition, st.record, repairError);
+                if (ValidatePlayerSam(st.edition, st.record, repairError) && !repairError.empty())
+                    check.unrepaired.push_back(std::string(EditionName(st.edition)) + "/" + r.dest);
                 bool repaired;
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
@@ -940,6 +944,11 @@ std::string OpenCheck::Kept() const {
     text += ", which the game reads: ";
     for (size_t i = 0; i < edited.size(); ++i) text += (i > 0 ? ", " : "") + edited[i];
     text += " (Customized settings on the edition's tile restores an original).";
+    if (!unrepaired.empty()) {
+        text += " Damaged and left as they are, because no clean copy of the original is kept: ";
+        for (size_t i = 0; i < unrepaired.size(); ++i) text += (i > 0 ? ", " : "") + unrepaired[i];
+        text += " (drop the disc again to keep one).";
+    }
     return text;
 }
 
@@ -1056,14 +1065,19 @@ bool Importer::ValidatePlayerSam(Edition edition, uint32_t record, std::string& 
     // Hosts that have no game tables cannot classify values. They retain the
     // existing file, as before; the launcher registers all tables before Open.
     if (table.empty()) return true;
+    // The only repair source is the player's own verified copy of the file, kept from their disc or install
+    // (KeepOriginal). Without one a damaged file stays as it is: err says so, and true is still returned.
     std::string original;
     if (ReadSmallFile(OriginalPath(edition, r), bytes) &&
         Accepts(r, bytes.size(), Sha256::Of(bytes.data(), bytes.size()))) original.assign(bytes.begin(), bytes.end());
-    else if (const SamDefault* d = FindSamDefault(EditionName(edition), r.dest)) original.assign(d->text, d->size);
-    if (original.empty()) { err = "no original settings defaults for " + path; return false; }
     std::string fixed;
     SamRepairResult result;
-    if (!RepairSam(table, original, player, fixed, result, err)) return false;
+    if (!RepairSam(table, original, player, fixed, result, err)) {
+        err = original.empty() ? "damaged settings in " + path + ", and no clean copy of the original is kept to repair them from"
+                               : "cannot repair " + path + ": " + err;
+        SetSamRepaired(edition, record, {}, false);
+        return true;
+    }
     bool repaired = result.repaired;
     if (repaired) {
         if (!ReplaceFile(path, fixed, err)) return false;
@@ -1105,20 +1119,24 @@ void Importer::ImportPlayerSettings(Run& run) {
         bool used = false;
         if (donorFound) for (uint32_t record : candidate.records) {
             const auto& r = records[record];
-            if (!(r.editions & donor) || !FindSamDefault(EditionName(donor), r.dest) || SamTableFor(r.dest).empty()) continue;
+            if (!(r.editions & donor) || SamTableFor(r.dest).empty()) continue;
             // An existing player edit wins over a new drop. A same-drop exact
             // original has been kept already and can be replaced by this edit.
             bool edited = false;
             { std::lock_guard<std::mutex> lock(mutex_); edited = (edited_[record] & donor) != 0; }
             if (edited) { Count(run, donor, record, false); used = true; break; }
-            const SamDefault* d = FindSamDefault(EditionName(donor), r.dest);
-            std::string fixed, err;
+            // Repair source: the player's own verified copy of this file (kept before the drop replaces it).
+            KeepOriginal(donor, record, nullptr);
+            std::string original, fixed, err;
+            std::vector<uint8_t> copy;
+            if (ReadSmallFile(OriginalPath(donor, r), copy) && Accepts(r, copy.size(), Sha256::Of(copy.data(), copy.size())))
+                original.assign(copy.begin(), copy.end());
             SamRepairResult repair;
-            if (!RepairSam(SamTableFor(r.dest), std::string(d->text, d->size), candidate.text, fixed, repair, err)) {
-                run.report.errors.push_back(std::string(r.dest) + ": " + err);
+            if (!RepairSam(SamTableFor(r.dest), original, candidate.text, fixed, repair, err)) {
+                run.report.errors.push_back(std::string(r.dest) + ": " + (original.empty()
+                    ? "damaged, and no clean copy of the original is kept to repair it from; left unchanged" : err));
                 continue;
             }
-            KeepOriginal(donor, record, nullptr);
             if (!WriteSmall(run, std::vector<uint8_t>(fixed.begin(), fixed.end()), donor, record)) return;
             MarkEdited(donor, record);
             SetSamRepaired(donor, record, fixed, repair.repaired);
@@ -2437,6 +2455,7 @@ long Importer::VerifyEdition(Edition edition, std::string& err) {
             } else if (read && PlayerEditable(records[i])) {
                 MarkEdited(edition, idx);  // the player's edit, kept as the startup check keeps it
                 if (!ValidatePlayerSam(edition, idx, err)) return -1;
+                err.clear();   // a note that one file could not be repaired is not a failure of the check
             } else {
                 std::remove(path.c_str());
                 MarkPresent(edition, idx, false);
